@@ -120,6 +120,83 @@ class TestBwrapBackend:
         assert (str(fake_media), str(fake_media)) in try_pairs
 
 
+class TestSeatbeltBackend:
+    def test_basic_structure(self, tmp_path):
+        ws = str(tmp_path / "project")
+        result = wrap_command("seatbelt", "echo hi", ws, ws)
+        tokens = _parse(result)
+
+        assert tokens[0] == "/usr/bin/sandbox-exec"
+        assert tokens[1] == "-p"
+        assert tokens[3:] == ["sh", "-c", tokens[5]]
+        assert "(allow process-exec)" in tokens[2]
+        assert "(allow ipc-posix-shm)" in tokens[2]
+        assert "(allow ipc-posix-sem)" in tokens[2]
+        assert '(allow file-read* (literal "/"))' in tokens[2]
+        assert "exec sh -c 'echo hi'" in tokens[5]
+
+    def test_workspace_allowed_read_write(self, tmp_path):
+        ws = tmp_path / "project"
+        result = wrap_command("seatbelt", "ls", str(ws), str(ws))
+        tokens = _parse(result)
+        profile = tokens[2]
+
+        resolved_ws = ws.resolve()
+        assert f'(allow file-read-metadata (literal "{resolved_ws.parent}"))' in profile
+        assert f'(allow file-read* (subpath "{resolved_ws}"))' in profile
+        assert f'(allow file-write* (subpath "{resolved_ws}"))' in profile
+
+    def test_media_dir_allowed_read_only(self, tmp_path, monkeypatch):
+        fake_media = tmp_path / "media"
+        fake_media.mkdir()
+        monkeypatch.setattr(
+            "nanobot.agent.tools.sandbox.get_media_dir",
+            lambda: fake_media,
+        )
+        ws = tmp_path / "project"
+        result = wrap_command("seatbelt", "ls", str(ws), str(ws))
+        tokens = _parse(result)
+        profile = tokens[2]
+
+        resolved_media = fake_media.resolve()
+        assert f'(allow file-read* (subpath "{resolved_media}"))' in profile
+        assert f'(allow file-write* (subpath "{resolved_media}"))' not in profile
+
+    def test_cwd_inside_workspace(self, tmp_path):
+        ws = tmp_path / "project"
+        sub = ws / "src" / "lib"
+        result = wrap_command("seatbelt", "pwd", str(ws), str(sub))
+        tokens = _parse(result)
+
+        assert f"cd {shlex.quote(str(sub.resolve()))};" in tokens[5]
+
+    def test_cwd_outside_workspace_falls_back(self, tmp_path):
+        ws = tmp_path / "project"
+        outside = tmp_path / "other"
+        result = wrap_command("seatbelt", "pwd", str(ws), str(outside))
+        tokens = _parse(result)
+
+        assert f"cd {shlex.quote(str(ws.resolve()))};" in tokens[5]
+
+    def test_command_with_special_characters(self, tmp_path):
+        ws = str(tmp_path / "project")
+        cmd = "echo 'hello world' && cat \"file with spaces.txt\""
+        result = wrap_command("seatbelt", cmd, ws, ws)
+        tokens = _parse(result)
+
+        assert tokens[:4] == ["/usr/bin/sandbox-exec", "-p", tokens[2], "sh"]
+        assert tokens[4] == "-c"
+        assert f"exec sh -c {shlex.quote(cmd)}" in tokens[5]
+
+    def test_profile_string_escapes_quotes(self, tmp_path):
+        ws = tmp_path / 'project "quoted"'
+        result = wrap_command("seatbelt", "ls", str(ws), str(ws))
+        tokens = _parse(result)
+        profile = tokens[2]
+
+        assert '\\"quoted\\"' in profile
+
+
 class TestUnknownBackend:
     def test_raises_value_error(self, tmp_path):
         ws = str(tmp_path / "project")
